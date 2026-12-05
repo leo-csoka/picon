@@ -3,6 +3,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "pico/critical_section.h"
+
 
 #define JOYCON_REPORT_SIZE 50
 
@@ -67,6 +69,9 @@ typedef enum {
 typedef struct Joycon Joycon;
 
 struct Joycon {
+    // guards below state, cores and interrupts can safely access it
+    critical_section_t lock;
+
     // identity
     char name[24];
     joycon_side side;

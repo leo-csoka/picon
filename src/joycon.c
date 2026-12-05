@@ -133,32 +133,43 @@ static void rgb_to_bytes(uint32_t rgb, uint8_t out[3]) {
 
 static bool joycon_press(Joycon *jc, const char *button) {
     uint32_t mask = joycon_button_from_name(button);
+    critical_section_enter_blocking(&jc->lock);
     jc->buttons_held |= mask;
+    critical_section_exit(&jc->lock);
     return mask != 0;
 }
 
 static bool joycon_release(Joycon *jc, const char *button) {
     uint32_t mask = joycon_button_from_name(button);
+    critical_section_enter_blocking(&jc->lock);
     jc->buttons_held &= ~mask;
+    critical_section_exit(&jc->lock);
     return mask != 0;
 }
 
 // the held buttons become exactly this list
 static void joycon_btn_press_report(Joycon *jc, const char *buttons[], int count) {
-    jc->buttons_held = 0;
+    uint32_t held = 0;
     for (int i = 0; i < count; i++) {
-        joycon_press(jc, buttons[i]);
+        held |= joycon_button_from_name(buttons[i]);
     }
+    critical_section_enter_blocking(&jc->lock);
+    jc->buttons_held = held;
+    critical_section_exit(&jc->lock);
 }
 
 static void joycon_imu_update(Joycon *jc, const float positions[2]) {
+    critical_section_enter_blocking(&jc->lock);
     memcpy(jc->imu, positions, sizeof(jc->imu));
+    critical_section_exit(&jc->lock);
 }
 
 static void joycon_stick_update(Joycon *jc, const float sticks[4]) {
+    critical_section_enter_blocking(&jc->lock);
     for (int i = 0; i < 4; i++) {
         jc->sticks[i] = clamp_float(sticks[i], -1.0f, 1.0f);
     }
+    critical_section_exit(&jc->lock);
 }
 
 static void joycon_battery_update(Joycon *jc, float level) {
@@ -187,6 +198,7 @@ static uint8_t joycon_get_player_leds(const Joycon *jc) {
 
 void joycon_init(Joycon *jc, joycon_side side, joycon_color color) {
     memset(jc, 0, sizeof(*jc));
+    critical_section_init(&jc->lock);
     jc->side = side;
     snprintf(jc->name, sizeof(jc->name), "Joy-Con (%c)", side == JOYCON_LEFT ? 'L' : 'R');
     jc->battery = 1.0f;
@@ -216,10 +228,13 @@ Joycon *joycon_create(joycon_side side, joycon_color color) {
 // ---------- link state ---------- //
 
 void joycon_pairing(Joycon *jc) {
+    critical_section_enter_blocking(&jc->lock);
     jc->pair_state = JOYCON_PAIRING;
+    critical_section_exit(&jc->lock);
 }
 
 void joycon_connected(Joycon *jc, joycon_link_type link) {
+    critical_section_enter_blocking(&jc->lock);
     jc->input_timer = 0;
     jc->link = link;
     jc->pair_state = JOYCON_CONNECTED;
@@ -227,16 +242,20 @@ void joycon_connected(Joycon *jc, joycon_link_type link) {
     jc->imu_enabled = false;
     jc->vibration_enabled = false;
     jc->rumble = 0.0f;
+    critical_section_exit(&jc->lock);
 }
 
 void joycon_disconnected(Joycon *jc, joycon_link_type link) {
+    critical_section_enter_blocking(&jc->lock);
     // keep late event from other transport from ending current connection
-    if (jc->link != JOYCON_LINK_NONE && jc->link != link) return;
-    jc->link = JOYCON_LINK_NONE;
-    jc->pair_state = JOYCON_DISCONNECTED;
-    jc->reply_pending = false;
-    jc->player_leds = 0;
-    jc->rumble = 0.0f;
+    if (jc->link == JOYCON_LINK_NONE || jc->link == link) {
+        jc->link = JOYCON_LINK_NONE;
+        jc->pair_state = JOYCON_DISCONNECTED;
+        jc->reply_pending = false;
+        jc->player_leds = 0;
+        jc->rumble = 0.0f;
+    }
+    critical_section_exit(&jc->lock);
 }
 
 // ---------- incoming reports ---------- //
@@ -254,23 +273,26 @@ static void parse_rumble(Joycon *jc, const uint8_t *block) {
 
 void joycon_handle_output(Joycon *jc, uint8_t report_id, const uint8_t *data, int size) {
     if (report_id != JOYCON_OUTPUT_SUBCOMMAND && report_id != JOYCON_OUTPUT_RUMBLE) return;
+    bool is_subcommand = report_id == JOYCON_OUTPUT_SUBCOMMAND && size >= 10;
 
+    critical_section_enter_blocking(&jc->lock);
     // data[0] is the timer, data[1..8] is rumble for left then right
     if (size >= 9) {
         parse_rumble(jc, data + (jc->side == JOYCON_LEFT ? 1 : 5));
     }
-
-    if (report_id != JOYCON_OUTPUT_SUBCOMMAND || size < 10) return;
-
-    jc->pending_command = data[9];
-    jc->pending_size = (uint8_t)(size - 10);
-    if (jc->pending_size > sizeof(jc->pending_data)) {
-        jc->pending_size = sizeof(jc->pending_data);
+    if (is_subcommand) {
+        jc->pending_command = data[9];
+        jc->pending_size = (uint8_t)(size - 10);
+        if (jc->pending_size > sizeof(jc->pending_data)) {
+            jc->pending_size = sizeof(jc->pending_data);
+        }
+        memcpy(jc->pending_data, data + 10, jc->pending_size);
+        jc->reply_pending = true;
     }
-    memcpy(jc->pending_data, data + 10, jc->pending_size);
-    jc->reply_pending = true;
+    critical_section_exit(&jc->lock);
 
-    printf("Switch setup request: 0x%02x\n", jc->pending_command);
+    // print only after unlocking
+    if (is_subcommand) printf("Switch setup request: 0x%02x\n", data[9]);
 }
 
 // ---------- spi flash ---------- //
@@ -477,19 +499,24 @@ static void build_subcommand_reply(Joycon *jc, uint8_t report[JOYCON_REPORT_SIZE
         case SUBCMD_MCU_STATE:
         case SUBCMD_IMU_SENSITIVITY:
             break;
-        default:
-            printf("Replying with generic ACK for subcommand 0x%02x\n", command);
+        default: // generic ACK
             break;
     }
 }
 
 void joycon_next_report(Joycon *jc, uint8_t report[JOYCON_REPORT_SIZE]) {
+    int answered = -1; // subcommand this report replies to, if any
+
+    critical_section_enter_blocking(&jc->lock);
     jc->reports_sent++;
     if (jc->reply_pending) {
         build_subcommand_reply(jc, report);
-        printf("Joy-Con setup reply: 0x%02x\n", jc->pending_command);
+        answered = jc->pending_command;
         jc->reply_pending = false;
     } else {
         build_input_report(jc, JOYCON_INPUT_STANDARD, report);
     }
+    critical_section_exit(&jc->lock);
+
+    if (answered >= 0) printf("Joy-Con setup reply: 0x%02x\n", answered);
 }
