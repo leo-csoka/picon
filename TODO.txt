@@ -10,10 +10,10 @@
 
 # requires previous steps finished first, needs physical prototyping
 
-[] - Wire sliding connector ribbon cable to Pico W
-[] - Write connection communication routine
-[] - Live test physical communication routine
-[] - High level class implementation for Joycon struct
+[X] - Wire sliding connector ribbon cable to Pico W
+[X] - Write connection communication routine
+[X] - Live test physical communication routine
+[X] - High level class implementation for Joycon struct
 [] - Dynamic choice between connection wirelessly and wired
 
 # testing and finalization work
