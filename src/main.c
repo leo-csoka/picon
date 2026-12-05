@@ -16,6 +16,31 @@ static Joycon *jc;
 static btstack_timer_source_t serial_timer;
 
 
+static void report_changes(void) {
+    static uint8_t last_leds;
+    static bool last_rumbling, last_imu;
+
+    uint8_t leds = jc->get_player_leds(jc);
+    bool rumbling = jc->get_rumble_state(jc) > 0.0f;
+
+    if (leds != last_leds) printf("player leds: 0x%02x\n", leds);
+    if (rumbling != last_rumbling) {
+        printf("rumble %s (%.2f)\n", rumbling ? "on" : "off", jc->get_rumble_state(jc));
+    }
+    if (jc->imu_enabled != last_imu) printf("imu %s\n", jc->imu_enabled ? "enabled" : "disabled");
+
+    last_leds = leds;
+    last_rumbling = rumbling;
+    last_imu = jc->imu_enabled;
+}
+
+// current state on request, so nothing is missed if the monitor opened late
+static void print_status(void) {
+    printf("pair=%d leds=0x%02x rumble=%.2f imu_enabled=%d vibration=%d pitch=%.1f roll=%.1f reports=%lu\n",
+           jc->get_pair_state(jc), jc->get_player_leds(jc), jc->get_rumble_state(jc),
+           jc->imu_enabled, jc->vibration_enabled, jc->imu[0], jc->imu[1],
+           (unsigned long)jc->reports_sent);
+}
 
 static void serial_tick(btstack_timer_source_t *timer) {
     static char buffer[BUFFER_SIZE];
@@ -29,6 +54,19 @@ static void serial_tick(btstack_timer_source_t *timer) {
         if (c == '\n' || c == '\r') {
             // mark end of line in buffer
             buffer[buffer_index] = '\0';
+
+            if (strcmp(buffer, "status") == 0) {
+                print_status();
+                buffer[0] = '\0';
+            }
+
+            // imu <pitch> <roll> in deg
+            float angles[2];
+            if (sscanf(buffer, "imu %f %f", &angles[0], &angles[1]) == 2) {
+                jc->imu_update(jc, angles);
+                printf("imu set: %.1f %.1f\n", jc->imu[0], jc->imu[1]);
+                buffer[0] = '\0'; // comma parser skips
+            }
 
             // tokenize the buffer for each comma separated input
             char *token = strtok(buffer, ",");
@@ -64,6 +102,7 @@ static void serial_tick(btstack_timer_source_t *timer) {
         }
     }
 
+    report_changes();
     btstack_run_loop_set_timer(timer, 20);
     btstack_run_loop_add_timer(timer);
 }
