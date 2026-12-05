@@ -55,6 +55,13 @@ static void serial_tick(btstack_timer_source_t *timer) {
             // mark end of line in buffer
             buffer[buffer_index] = '\0';
 
+            // toggle the setup message log
+            if (strcmp(buffer, "verbose") == 0) {
+                jc->verbose = !jc->verbose;
+                printf("verbose %s\n", jc->verbose ? "on" : "off");
+                buffer[0] = '\0';
+            }
+
             if (strcmp(buffer, "status") == 0) {
                 print_status();
                 buffer[0] = '\0';

@@ -59,10 +59,10 @@ typedef enum {
 } joycon_pair_state;
 
 typedef enum {
-        JOYCON_LINK_NONE = 0,
-        JOYCON_LINK_BLUETOOTH,
-        JOYCON_LINK_WIRED
-    } joycon_link_type;
+    JOYCON_LINK_NONE = 0,
+    JOYCON_LINK_BLUETOOTH,
+    JOYCON_LINK_WIRED
+} joycon_link_type;
 
 // ---------- struct ---------- //
 
@@ -92,9 +92,11 @@ struct Joycon {
     float rumble;
     bool imu_enabled;
     bool vibration_enabled;
+    bool verbose;
 
     // protocol internals, the bluetooth layer should not touch these
     uint8_t address[6];
+    uint8_t pairing_key[16]; // long term key handed to switch
     uint8_t input_timer;
     uint32_t reports_sent;
     bool reply_pending;

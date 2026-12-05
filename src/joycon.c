@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include "pico/rand.h"
 
 // ---------- constants ---------- //
 
@@ -16,6 +17,7 @@
 #define STICK_RANGE 1800
 #define ACCEL_PER_G 4096.0f
 #define PI_F 3.14159265f
+#define PAIRING_NAME_SIZE 20
 
 // where things live in the 50 byte report (byte 0 is the 0xa1 hid header)
 enum report_offset {
@@ -199,6 +201,13 @@ static uint8_t joycon_get_player_leds(const Joycon *jc) {
 void joycon_init(Joycon *jc, joycon_side side, joycon_color color) {
     memset(jc, 0, sizeof(*jc));
     critical_section_init(&jc->lock);
+
+    // generate a random pairing key
+    for (int i = 0; i < 16; i += 4) {
+        uint32_t random = get_rand_32();
+        memcpy(jc->pairing_key + i, &random, sizeof(random));
+    }
+
     jc->side = side;
     snprintf(jc->name, sizeof(jc->name), "Joy-Con (%c)", side == JOYCON_LEFT ? 'L' : 'R');
     jc->battery = 1.0f;
@@ -292,7 +301,7 @@ void joycon_handle_output(Joycon *jc, uint8_t report_id, const uint8_t *data, in
     critical_section_exit(&jc->lock);
 
     // print only after unlocking
-    if (is_subcommand) printf("Switch setup request: 0x%02x\n", data[9]);
+    if (is_subcommand && jc->verbose) printf("Switch setup request: 0x%02x\n", data[9]);
 }
 
 // ---------- spi flash ---------- //
@@ -417,6 +426,12 @@ static void build_input_report(Joycon *jc, uint8_t report_id, uint8_t report[JOY
     report[REPORT_BATTERY] = battery_byte(jc);
 
     write_buttons(jc, report, jc->buttons_held);
+    
+    // on the rail a joy-con reports that it is charging and sets the grip bit
+    if (jc->link == JOYCON_LINK_WIRED) {
+        report[REPORT_BATTERY] = (uint8_t)((report[REPORT_BATTERY] & 0xf0) | 0x10);
+        report[REPORT_BUTTONS_SHARED] |= 0x80;
+    }
 
     pack_stick(report + REPORT_LEFT_STICK, jc->sticks[0], jc->sticks[1]);
     pack_stick(report + REPORT_RIGHT_STICK, jc->sticks[2], jc->sticks[3]);
@@ -425,6 +440,25 @@ static void build_input_report(Joycon *jc, uint8_t report_id, uint8_t report[JOY
     if (report_id == JOYCON_INPUT_STANDARD && jc->imu_enabled) {
         write_imu(jc, report + REPORT_DATA);
     }
+}
+
+// pairing is three requests, each with its own answer
+static void write_pairing_reply(const Joycon *jc, uint8_t step, uint8_t *report) {
+    uint8_t *data = report + REPORT_DATA + 2; // past the ack and the echoed command
+    report[REPORT_DATA] = 0x81;
+    data[0] = step;
+
+    if (step == 1) {
+        // our address, backwards this time
+        for (int i = 0; i < 6; i++) data[1 + i] = jc->address[5 - i];
+        data[8] = 0x25; // bluetooth class of device, gamepad
+        data[9] = 0x08;
+        strncpy((char *)data + 10, jc->name, PAIRING_NAME_SIZE);
+        data[31] = 0x68;
+    } else if (step == 2) {
+        for (int i = 0; i < 16; i++) data[1 + i] = jc->pairing_key[i] ^ 0xaa;
+    }
+    // step 3 is only the echoed step number
 }
 
 static void build_subcommand_reply(Joycon *jc, uint8_t report[JOYCON_REPORT_SIZE]) {
@@ -439,9 +473,7 @@ static void build_subcommand_reply(Joycon *jc, uint8_t report[JOYCON_REPORT_SIZE
 
     switch (command) {
         case SUBCMD_PAIRING:
-            report[REPORT_DATA] = 0x81;
-            report[16] = 0x01;
-            report[17] = 0x03;
+            if (parameter_count > 0) write_pairing_reply(jc, parameters[0], report);
             break;
         case SUBCMD_DEVICE_INFO:
             report[REPORT_DATA] = 0x82;
@@ -518,5 +550,5 @@ void joycon_next_report(Joycon *jc, uint8_t report[JOYCON_REPORT_SIZE]) {
     }
     critical_section_exit(&jc->lock);
 
-    if (answered >= 0) printf("Joy-Con setup reply: 0x%02x\n", answered);
+    if (answered >= 0 && jc->verbose) printf("Joy-Con setup reply: 0x%02x\n", answered);
 }

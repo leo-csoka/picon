@@ -51,6 +51,7 @@ target_include_directories(pico-switch-controller PRIVATE
 
 target_link_libraries(pico-switch-controller
     pico_stdlib
+    pico_rand
     pico_cyw43_arch_none
     pico_btstack_cyw43
     pico_btstack_classic)
