@@ -36,10 +36,10 @@ static void report_changes(void) {
 
 // current state on request, so nothing is missed if the monitor opened late
 static void print_status(void) {
-    printf("pair=%d leds=0x%02x rumble=%.2f imu_enabled=%d vibration=%d pitch=%.1f roll=%.1f reports=%lu\n",
+    printf("pair=%d leds=0x%02x rumble=%.2f imu_enabled=%d vibration=%d pitch=%.1f roll=%.1f reports=%lu link=%d\n",
            jc->get_pair_state(jc), jc->get_player_leds(jc), jc->get_rumble_state(jc),
            jc->imu_enabled, jc->vibration_enabled, jc->imu[0], jc->imu[1],
-           (unsigned long)jc->reports_sent);
+           (unsigned long)jc->reports_sent, jc->get_link(jc));
 }
 
 static void serial_tick(btstack_timer_source_t *timer) {

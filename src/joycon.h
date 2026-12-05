@@ -56,6 +56,12 @@ typedef enum {
     JOYCON_CONNECTED = 2     // host connected
 } joycon_pair_state;
 
+typedef enum {
+        JOYCON_LINK_NONE = 0,
+        JOYCON_LINK_BLUETOOTH,
+        JOYCON_LINK_WIRED
+    } joycon_link_type;
+
 // ---------- struct ---------- //
 
 typedef struct Joycon Joycon;
@@ -75,6 +81,8 @@ struct Joycon {
 
     // state reported back from the switch
     joycon_pair_state pair_state;
+    joycon_link_type link;
+
     uint8_t player_leds;
     float rumble;
     bool imu_enabled;
@@ -97,6 +105,7 @@ struct Joycon {
     void (*stick_update)(Joycon *jc, const float sticks[4]);
     void (*battery_update)(Joycon *jc, float level);
     joycon_pair_state (*get_pair_state)(const Joycon *jc);
+    joycon_link_type (*get_link)(const Joycon *jc);
     float (*get_rumble_state)(const Joycon *jc);
     uint8_t (*get_player_leds)(const Joycon *jc);
 };
@@ -114,11 +123,11 @@ uint32_t joycon_button_from_name(const char *name);
 // 'R', 'B', 'Y', 'G', 'P', 'U', 'O', 'N' (gray), returns false if unknown
 bool joycon_color_from_char(char letter, joycon_color *color);
 
-// ---------- link functions, called by the bluetooth layer ---------- //
+// ---------- link functions ---------- //
 
 void joycon_pairing(Joycon *jc);
-void joycon_connected(Joycon *jc);
-void joycon_disconnected(Joycon *jc);
+void joycon_connected(Joycon *jc, joycon_link_type link);
+void joycon_disconnected(Joycon *jc, joycon_link_type link);
 
 // data starts at the timer byte, right after the report id
 void joycon_handle_output(Joycon *jc, uint8_t report_id, const uint8_t *data, int size);

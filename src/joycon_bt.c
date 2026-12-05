@@ -25,6 +25,9 @@ static bd_addr_t host_addr;
 static bool have_host;
 static btstack_timer_source_t reconnect_timer;
 
+// radio link under the hid channels, it can stay up after a failed hid connect
+static hci_con_handle_t acl_handle = HCI_CON_HANDLE_INVALID;
+
 static void schedule_reconnect(void) {
     if (!have_host) {
         return;
@@ -76,7 +79,15 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
     }
 
     const uint8_t event_type = hci_event_packet_get_type(packet);
+
+    if (event_type == HCI_EVENT_CONNECTION_COMPLETE &&
+        hci_event_connection_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
+        acl_handle = hci_event_connection_complete_get_connection_handle(packet);
+        printf("Bluetooth link up: handle=0x%04x\n", acl_handle);
+    }
+
     if (event_type == HCI_EVENT_DISCONNECTION_COMPLETE) {
+        acl_handle = HCI_CON_HANDLE_INVALID;
         printf("Bluetooth link disconnected: status=0x%02x handle=0x%04x reason=0x%02x\n",
                hci_event_disconnection_complete_get_status(packet),
                hci_event_disconnection_complete_get_connection_handle(packet),
@@ -103,8 +114,14 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
     switch (hci_event_hid_meta_get_subevent_code(packet)) {
         case HID_SUBEVENT_CONNECTION_OPENED: {
             uint8_t status = hid_subevent_connection_opened_get_status(packet);
+
             if (status != ERROR_CODE_SUCCESS) {
                 printf("HID connection failed: 0x%02x\n", status);
+                // drop a half-open link so the next redial starts from scratch
+                if (acl_handle != HCI_CON_HANDLE_INVALID) {
+                    printf("dropping stale link\n");
+                    gap_disconnect(acl_handle);
+                }
                 schedule_reconnect();
                 break;
             }
@@ -114,7 +131,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             have_host = true;
             btstack_run_loop_remove_timer(&reconnect_timer);
             gap_discoverable_control(0);
-            joycon_connected(active_joycon);
+            joycon_connected(active_joycon, JOYCON_LINK_BLUETOOTH);
             printf("HID host connected (cid %u)\n", hid_cid);
             hid_device_request_can_send_now_event(hid_cid);
             break;
@@ -137,7 +154,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             printf("HID host disconnected (active cid %u)\n", hid_cid);
             btstack_run_loop_remove_timer(&input_report_timer);
             hid_cid = 0;
-            joycon_disconnected(active_joycon);
+            joycon_disconnected(active_joycon, JOYCON_LINK_BLUETOOTH);
             schedule_reconnect();
             break;
 

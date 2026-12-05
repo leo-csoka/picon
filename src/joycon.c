@@ -151,7 +151,7 @@ static void joycon_btn_press_report(Joycon *jc, const char *buttons[], int count
     }
 }
 
-static void joycon_imu_update(Joycon *jc, const float positions[3]) {
+static void joycon_imu_update(Joycon *jc, const float positions[2]) {
     memcpy(jc->imu, positions, sizeof(jc->imu));
 }
 
@@ -166,6 +166,10 @@ static void joycon_battery_update(Joycon *jc, float level) {
 }
 
 // ---------- getters ---------- //
+
+static joycon_link_type joycon_get_link(const Joycon *jc) {
+    return jc->link;
+}
 
 static joycon_pair_state joycon_get_pair_state(const Joycon *jc) {
     return jc->pair_state;
@@ -194,6 +198,7 @@ void joycon_init(Joycon *jc, joycon_side side, joycon_color color) {
     jc->stick_update = joycon_stick_update;
     jc->battery_update = joycon_battery_update;
     jc->get_pair_state = joycon_get_pair_state;
+    jc->get_link = joycon_get_link;
     jc->get_rumble_state = joycon_get_rumble_state;
     jc->get_player_leds = joycon_get_player_leds;
 
@@ -214,8 +219,9 @@ void joycon_pairing(Joycon *jc) {
     jc->pair_state = JOYCON_PAIRING;
 }
 
-void joycon_connected(Joycon *jc) {
+void joycon_connected(Joycon *jc, joycon_link_type link) {
     jc->input_timer = 0;
+    jc->link = link;
     jc->pair_state = JOYCON_CONNECTED;
     jc->reply_pending = false;
     jc->imu_enabled = false;
@@ -223,7 +229,10 @@ void joycon_connected(Joycon *jc) {
     jc->rumble = 0.0f;
 }
 
-void joycon_disconnected(Joycon *jc) {
+void joycon_disconnected(Joycon *jc, joycon_link_type link) {
+    // keep late event from other transport from ending current connection
+    if (jc->link != JOYCON_LINK_NONE && jc->link != link) return;
+    jc->link = JOYCON_LINK_NONE;
     jc->pair_state = JOYCON_DISCONNECTED;
     jc->reply_pending = false;
     jc->player_leds = 0;
