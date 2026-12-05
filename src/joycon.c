@@ -18,6 +18,12 @@
 #define ACCEL_PER_G 4096.0f
 #define PI_F 3.14159265f
 #define PAIRING_NAME_SIZE 20
+#define BATTERY_FULL 0.99f
+
+// pairing request types, the first parameter of the pairing subcommand
+#define PAIRING_EXCHANGE_ADDRESS 1
+#define PAIRING_SEND_KEY 2
+#define PAIRING_SAVE 3
 
 // where things live in the 50 byte report (byte 0 is the 0xa1 hid header)
 enum report_offset {
@@ -178,7 +184,35 @@ static void joycon_battery_update(Joycon *jc, float level) {
     jc->battery = clamp_float(level, 0.0f, 1.0f);
 }
 
+static void joycon_power_update(Joycon *jc, bool present, bool charging) {
+    critical_section_enter_blocking(&jc->lock);
+    jc->power_present = present;
+    jc->charging = present && charging;
+    critical_section_exit(&jc->lock);
+}
+
+static void joycon_set_orientation(Joycon *jc, joycon_orientation orientation) {
+    jc->orientation = orientation;
+}
+
 // ---------- getters ---------- //
+
+// the rail overrides whatever was chosen
+static joycon_orientation joycon_get_orientation(const Joycon *jc) {
+    return jc->link == JOYCON_LINK_WIRED ? JOYCON_HOLD_ATTACHED : jc->orientation;
+}
+
+static bool joycon_get_power_available(const Joycon *jc) {
+    return jc->power_present;
+}
+
+static bool joycon_get_chargeable(const Joycon *jc) {
+    return jc->power_present && jc->battery < BATTERY_FULL;
+}
+
+static bool joycon_get_charging(const Joycon *jc) {
+    return jc->charging;
+}
 
 static joycon_link_type joycon_get_link(const Joycon *jc) {
     return jc->link;
@@ -194,6 +228,27 @@ static float joycon_get_rumble_state(const Joycon *jc) {
 
 static uint8_t joycon_get_player_leds(const Joycon *jc) {
     return jc->player_leds;
+}
+
+// ---------- held stick ---------- //
+
+// turns a direction as the player sees it into the controller's own stick axes
+static void joycon_stick_held(Joycon *jc, float right, float up) {
+    float x = right;
+    float y = up;
+
+    // held sideways the controller is rotated a quarter turn, opposite ways for each side
+    if (joycon_get_orientation(jc) == JOYCON_HOLD_SIDEWAYS) {
+        float turn = jc->side == JOYCON_LEFT ? 1.0f : -1.0f;
+        x = turn * up;
+        y = -turn * right;
+    }
+
+    int first = jc->side == JOYCON_LEFT ? 0 : 2;
+    critical_section_enter_blocking(&jc->lock);
+    jc->sticks[first] = clamp_float(x, -1.0f, 1.0f);
+    jc->sticks[first + 1] = clamp_float(y, -1.0f, 1.0f);
+    critical_section_exit(&jc->lock);
 }
 
 // ---------- constructor ---------- //
@@ -218,10 +273,17 @@ void joycon_init(Joycon *jc, joycon_side side, joycon_color color) {
     jc->imu_update = joycon_imu_update;
     jc->stick_update = joycon_stick_update;
     jc->battery_update = joycon_battery_update;
+    jc->power_update = joycon_power_update;
+    jc->set_orientation = joycon_set_orientation;
+    jc->stick_held = joycon_stick_held;
     jc->get_pair_state = joycon_get_pair_state;
     jc->get_link = joycon_get_link;
     jc->get_rumble_state = joycon_get_rumble_state;
     jc->get_player_leds = joycon_get_player_leds;
+    jc->get_orientation = joycon_get_orientation;
+    jc->get_power_available = joycon_get_power_available;
+    jc->get_chargeable = joycon_get_chargeable;
+    jc->get_charging = joycon_get_charging;
 
     if (color >= JC_COLOR_COUNT) color = JC_COLOR_GRAY;
     rgb_to_bytes(color_table[color][0], jc->body_color);
@@ -299,9 +361,6 @@ void joycon_handle_output(Joycon *jc, uint8_t report_id, const uint8_t *data, in
         jc->reply_pending = true;
     }
     critical_section_exit(&jc->lock);
-
-    // print only after unlocking
-    if (is_subcommand && jc->verbose) printf("Switch setup request: 0x%02x\n", data[9]);
 }
 
 // ---------- spi flash ---------- //
@@ -431,6 +490,8 @@ static void build_input_report(Joycon *jc, uint8_t report_id, uint8_t report[JOY
     if (jc->link == JOYCON_LINK_WIRED) {
         report[REPORT_BATTERY] = (uint8_t)((report[REPORT_BATTERY] & 0xf0) | 0x10);
         report[REPORT_BUTTONS_SHARED] |= 0x80;
+    } else if (jc->charging) {
+        report[REPORT_BATTERY] |= 0x10;
     }
 
     pack_stick(report + REPORT_LEFT_STICK, jc->sticks[0], jc->sticks[1]);
@@ -443,22 +504,35 @@ static void build_input_report(Joycon *jc, uint8_t report_id, uint8_t report[JOY
 }
 
 // pairing is three requests, each with its own answer
-static void write_pairing_reply(const Joycon *jc, uint8_t step, uint8_t *report) {
+static void handle_pairing(Joycon *jc, const uint8_t *parameters, uint8_t count, uint8_t *report) {
+    if (count == 0) return;
+
+    uint8_t step = parameters[0];
     uint8_t *data = report + REPORT_DATA + 2; // past the ack and the echoed command
     report[REPORT_DATA] = 0x81;
     data[0] = step;
 
-    if (step == 1) {
-        // our address, backwards this time
-        for (int i = 0; i < 6; i++) data[1 + i] = jc->address[5 - i];
-        data[8] = 0x25; // bluetooth class of device, gamepad
-        data[9] = 0x08;
-        strncpy((char *)data + 10, jc->name, PAIRING_NAME_SIZE);
-        data[31] = 0x68;
-    } else if (step == 2) {
-        for (int i = 0; i < 16; i++) data[1 + i] = jc->pairing_key[i] ^ 0xaa;
+    switch (step) {
+        case PAIRING_EXCHANGE_ADDRESS:
+            // the console's address follows the step number, backwards
+            if (count >= 7) {
+                for (int i = 0; i < 6; i++) jc->host_address[i] = parameters[6 - i];
+                jc->host_known = true;
+            }
+            // our address, backwards this time
+            for (int i = 0; i < 6; i++) data[1 + i] = jc->address[5 - i];
+            data[8] = 0x25; // bluetooth class of device, gamepad
+            data[9] = 0x08;
+            strncpy((char *)data + 10, jc->name, PAIRING_NAME_SIZE);
+            data[31] = 0x68;
+            break;
+        case PAIRING_SEND_KEY:
+            for (int i = 0; i < 16; i++) data[1 + i] = jc->pairing_key[i] ^ 0xaa;
+            break;
+        case PAIRING_SAVE: // only the echoed step number goes back
+            if (jc->host_known && jc->link == JOYCON_LINK_WIRED) jc->pairing_ready = true;
+            break;
     }
-    // step 3 is only the echoed step number
 }
 
 static void build_subcommand_reply(Joycon *jc, uint8_t report[JOYCON_REPORT_SIZE]) {
@@ -473,7 +547,7 @@ static void build_subcommand_reply(Joycon *jc, uint8_t report[JOYCON_REPORT_SIZE
 
     switch (command) {
         case SUBCMD_PAIRING:
-            if (parameter_count > 0) write_pairing_reply(jc, parameters[0], report);
+            handle_pairing(jc, parameters, parameter_count, report);
             break;
         case SUBCMD_DEVICE_INFO:
             report[REPORT_DATA] = 0x82;
@@ -537,18 +611,27 @@ static void build_subcommand_reply(Joycon *jc, uint8_t report[JOYCON_REPORT_SIZE
 }
 
 void joycon_next_report(Joycon *jc, uint8_t report[JOYCON_REPORT_SIZE]) {
-    int answered = -1; // subcommand this report replies to, if any
-
     critical_section_enter_blocking(&jc->lock);
     jc->reports_sent++;
     if (jc->reply_pending) {
         build_subcommand_reply(jc, report);
-        answered = jc->pending_command;
         jc->reply_pending = false;
     } else {
         build_input_report(jc, JOYCON_INPUT_STANDARD, report);
     }
     critical_section_exit(&jc->lock);
+}
 
-    if (answered >= 0 && jc->verbose) printf("Joy-Con setup reply: 0x%02x\n", answered);
+// ---------- events ---------- //
+
+bool joycon_take_pairing(Joycon *jc, uint8_t host[6], uint8_t key[16]) {
+    critical_section_enter_blocking(&jc->lock);
+    bool ready = jc->pairing_ready;
+    if (ready) {
+        memcpy(host, jc->host_address, sizeof(jc->host_address));
+        memcpy(key, jc->pairing_key, sizeof(jc->pairing_key));
+        jc->pairing_ready = false;
+    }
+    critical_section_exit(&jc->lock);
+    return ready;
 }

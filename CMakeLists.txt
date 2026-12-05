@@ -35,7 +35,14 @@ pico_sdk_init()
 
 # Add executable. Default name is the project name, version 0.1
 
-add_executable(pico-switch-controller src/main.c src/joycon.c src/joycon_bt.c src/joycon_descriptor.c)
+add_executable(pico-switch-controller
+    src/main.c
+    src/joycon.c
+    src/joycon_descriptor.c
+    src/joycon_link.c
+    src/joycon_bt.c
+    src/joycon_uart.c
+    src/joycon_wired_protocol.c)
 
 pico_set_program_name(pico-switch-controller "pico-switch-controller")
 pico_set_program_version(pico-switch-controller "0.1")
@@ -52,6 +59,9 @@ target_include_directories(pico-switch-controller PRIVATE
 target_link_libraries(pico-switch-controller
     pico_stdlib
     pico_rand
+    pico_multicore
+    pico_flash
+    hardware_uart
     pico_cyw43_arch_none
     pico_btstack_cyw43
     pico_btstack_classic)

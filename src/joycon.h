@@ -64,6 +64,13 @@ typedef enum {
     JOYCON_LINK_WIRED
 } joycon_link_type;
 
+// how the controller is being held. the console never says, so it is chosen by us
+typedef enum {
+    JOYCON_HOLD_SIDEWAYS = 0, // on its own, rail side up
+    JOYCON_HOLD_VERTICAL,     // upright, paired with the other joy-con
+    JOYCON_HOLD_ATTACHED      // slid onto the console, always the case on the rail
+} joycon_orientation;
+
 // ---------- struct ---------- //
 
 typedef struct Joycon Joycon;
@@ -83,6 +90,11 @@ struct Joycon {
     float sticks[4];         // lx, ly, rx, ry in -1.0 to 1.0
     float imu[2];            // pitch, roll in degrees
     float battery;           // 0.0 to 1.0
+    joycon_orientation orientation;
+
+    // power state, set by the hardware layer
+    bool power_present;      // external power is available
+    bool charging;           // a charger is actually filling the battery
 
     // state reported back from the switch
     joycon_pair_state pair_state;
@@ -92,11 +104,13 @@ struct Joycon {
     float rumble;
     bool imu_enabled;
     bool vibration_enabled;
-    bool verbose;
 
-    // protocol internals, the bluetooth layer should not touch these
+    // protocol internals, the transport layers should not touch these
     uint8_t address[6];
     uint8_t pairing_key[16]; // long term key handed to switch
+    uint8_t host_address[6]; // console address, learned while pairing over the rail
+    bool host_known;
+    bool pairing_ready;      // a finished pairing is waiting to be collected
     uint8_t input_timer;
     uint32_t reports_sent;
     bool reply_pending;
@@ -111,10 +125,17 @@ struct Joycon {
     void (*imu_update)(Joycon *jc, const float positions[2]);
     void (*stick_update)(Joycon *jc, const float sticks[4]);
     void (*battery_update)(Joycon *jc, float level);
+    void (*power_update)(Joycon *jc, bool present, bool charging);
+    void (*set_orientation)(Joycon *jc, joycon_orientation orientation);
+    void (*stick_held)(Joycon *jc, float right, float up); // own stick, relative to how it is held
     joycon_pair_state (*get_pair_state)(const Joycon *jc);
     joycon_link_type (*get_link)(const Joycon *jc);
     float (*get_rumble_state)(const Joycon *jc);
     uint8_t (*get_player_leds)(const Joycon *jc);
+    joycon_orientation (*get_orientation)(const Joycon *jc);
+    bool (*get_power_available)(const Joycon *jc);
+    bool (*get_chargeable)(const Joycon *jc); // powered and the battery has room
+    bool (*get_charging)(const Joycon *jc);
 };
 
 // ---------- constructor ---------- //
@@ -136,10 +157,17 @@ void joycon_pairing(Joycon *jc);
 void joycon_connected(Joycon *jc, joycon_link_type link);
 void joycon_disconnected(Joycon *jc, joycon_link_type link);
 
+// ---------- protocol, called by the transport layers ---------- //
+
 // data starts at the timer byte, right after the report id
 void joycon_handle_output(Joycon *jc, uint8_t report_id, const uint8_t *data, int size);
 
 // fills the next report to send, either a subcommand reply or a standard input report
 void joycon_next_report(Joycon *jc, uint8_t report[JOYCON_REPORT_SIZE]);
+
+// ---------- events, collected by the first core ---------- //
+
+// true once after the console finished pairing over the rail
+bool joycon_take_pairing(Joycon *jc, uint8_t host[6], uint8_t key[16]);
 
 #endif

@@ -14,7 +14,7 @@
 [X] - Write connection communication routine
 [X] - Live test physical communication routine
 [X] - High level class implementation for Joycon struct
-[] - Dynamic choice between connection wirelessly and wired
+[X] - Dynamic choice between connection wirelessly and wired
 
 # testing and finalization work
 
@@ -24,6 +24,6 @@
 # joycon class follow-ups
 
 [] - Live test colors, rumble, imu axis signs on the switch
-[] - Serial command input (press/stick) for testing without buttons
+[X] - Serial command input (press/stick) for testing without buttons
 [] - Wire a gpio connect button to joycon_bt_pair() and drop the pairing-mode call at the end of joycon_bt_init
 [] - Remove main.c once serial input owns startup

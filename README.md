@@ -20,6 +20,12 @@
 │   ├── joycon_bt.h
 │   ├── joycon_descriptor.c
 │   ├── joycon_descriptor.h
+│   ├── joycon_link.c           picks bluetooth or the rail
+│   ├── joycon_link.h
+│   ├── joycon_uart.c           rail link, second core
+│   ├── joycon_uart.h
+│   ├── joycon_wired_protocol.c rail packet format
+│   ├── joycon_wired_protocol.h
 │   └── main.c
 ├── kicad/
 │   ├── module/

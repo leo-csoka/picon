@@ -2,6 +2,7 @@
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "btstack.h"
+#include <string.h>
 #include "joycon_bt.h"
 #include "joycon_descriptor.h"
 
@@ -25,11 +26,16 @@ static bd_addr_t host_addr;
 static bool have_host;
 static btstack_timer_source_t reconnect_timer;
 
+static bool stack_ready;
+static bool suspended; // the rail owns the controller
+
 // radio link under the hid channels, it can stay up after a failed hid connect
 static hci_con_handle_t acl_handle = HCI_CON_HANDLE_INVALID;
 
+// ---------- reconnecting ---------- //
+
 static void schedule_reconnect(void) {
-    if (!have_host) {
+    if (!have_host || suspended) {
         return;
     }
     btstack_run_loop_remove_timer(&reconnect_timer);
@@ -40,7 +46,7 @@ static void schedule_reconnect(void) {
 static void reconnect_timer_handler(btstack_timer_source_t *timer) {
     UNUSED(timer);
     uint16_t cid; // not hid_cid, that stays 0 until the link is actually open
-    if (hid_cid == 0 && hid_device_connect(host_addr, &cid) != ERROR_CODE_SUCCESS) {
+    if (!suspended && hid_cid == 0 && hid_device_connect(host_addr, &cid) != ERROR_CODE_SUCCESS) {
         schedule_reconnect();
     }
 }
@@ -49,14 +55,14 @@ static void reconnect_timer_handler(btstack_timer_source_t *timer) {
 
 static void report_data_handler(uint16_t cid, hid_report_type_t report_type, uint16_t report_id, int report_size, uint8_t *report) {
     UNUSED(cid);
-    if (report_type == HID_REPORT_TYPE_OUTPUT) {
+    if (!suspended && report_type == HID_REPORT_TYPE_OUTPUT) {
         joycon_handle_output(active_joycon, (uint8_t)report_id, report, report_size);
     }
 }
 
 static void set_report_handler(uint16_t cid, hid_report_type_t report_type, int report_size, uint8_t *report) {
     UNUSED(cid);
-    if (report_type == HID_REPORT_TYPE_OUTPUT && report_size > 1) {
+    if (!suspended && report_type == HID_REPORT_TYPE_OUTPUT && report_size > 1) {
         joycon_handle_output(active_joycon, report[0], report + 1, report_size - 1);
     }
 }
@@ -83,27 +89,22 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
     if (event_type == HCI_EVENT_CONNECTION_COMPLETE &&
         hci_event_connection_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
         acl_handle = hci_event_connection_complete_get_connection_handle(packet);
-        printf("Bluetooth link up: handle=0x%04x\n", acl_handle);
+        if (suspended) gap_disconnect(acl_handle); // a redial that was still in the air
     }
 
     if (event_type == HCI_EVENT_DISCONNECTION_COMPLETE) {
         acl_handle = HCI_CON_HANDLE_INVALID;
-        printf("Bluetooth link disconnected: status=0x%02x handle=0x%04x reason=0x%02x\n",
-               hci_event_disconnection_complete_get_status(packet),
-               hci_event_disconnection_complete_get_connection_handle(packet),
-               hci_event_disconnection_complete_get_reason(packet));
     }
 
     if (event_type == BTSTACK_EVENT_STATE &&
         btstack_event_state_get_state(packet) == HCI_STATE_WORKING) {
-        gap_local_bd_addr(active_joycon->address);
-        printf("BTstack Classic is ready\n");
+        gap_local_bd_addr(active_joycon->address); // the rail uses this address too
+        stack_ready = true;
     }
 
     if (event_type == HCI_EVENT_USER_CONFIRMATION_REQUEST) {
         bd_addr_t remote_addr;
         hci_event_user_confirmation_request_get_bd_addr(packet, remote_addr);
-        printf("Accepting Bluetooth SSP confirmation request\n");
         gap_ssp_confirmation_response(remote_addr);
     }
 
@@ -116,13 +117,14 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             uint8_t status = hid_subevent_connection_opened_get_status(packet);
 
             if (status != ERROR_CODE_SUCCESS) {
-                printf("HID connection failed: 0x%02x\n", status);
                 // drop a half-open link so the next redial starts from scratch
-                if (acl_handle != HCI_CON_HANDLE_INVALID) {
-                    printf("dropping stale link\n");
-                    gap_disconnect(acl_handle);
-                }
+                if (acl_handle != HCI_CON_HANDLE_INVALID) gap_disconnect(acl_handle);
                 schedule_reconnect();
+                break;
+            }
+
+            if (suspended) {
+                if (acl_handle != HCI_CON_HANDLE_INVALID) gap_disconnect(acl_handle);
                 break;
             }
 
@@ -132,13 +134,17 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             btstack_run_loop_remove_timer(&reconnect_timer);
             gap_discoverable_control(0);
             joycon_connected(active_joycon, JOYCON_LINK_BLUETOOTH);
-            printf("HID host connected (cid %u)\n", hid_cid);
+            printf("bluetooth connected\n");
             hid_device_request_can_send_now_event(hid_cid);
             break;
         }
 
         case HID_SUBEVENT_CAN_SEND_NOW: {
             if (hid_cid == 0 || hid_subevent_can_send_now_get_hid_cid(packet) != hid_cid) {
+                break;
+            }
+            // never take a report while the rail owns the controller
+            if (suspended || active_joycon->get_link(active_joycon) != JOYCON_LINK_BLUETOOTH) {
                 break;
             }
 
@@ -151,11 +157,12 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
         }
 
         case HID_SUBEVENT_CONNECTION_CLOSED:
-            printf("HID host disconnected (active cid %u)\n", hid_cid);
+            if (hid_cid != 0) printf("bluetooth disconnected\n");
             btstack_run_loop_remove_timer(&input_report_timer);
             hid_cid = 0;
             joycon_disconnected(active_joycon, JOYCON_LINK_BLUETOOTH);
-            schedule_reconnect();
+            if (have_host) schedule_reconnect();
+            else joycon_bt_pair(); // the console was forgotten, wait for a new one
             break;
 
         default:
@@ -163,11 +170,51 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
     }
 }
 
+// ---------- link manager controls ---------- //
+
+bool joycon_bt_ready(void) {
+    return stack_ready;
+}
+
+void joycon_bt_suspend(void) {
+    suspended = true;
+    btstack_run_loop_remove_timer(&reconnect_timer);
+    btstack_run_loop_remove_timer(&input_report_timer);
+    gap_discoverable_control(0);
+    gap_connectable_control(0);
+    if (acl_handle != HCI_CON_HANDLE_INVALID) gap_disconnect(acl_handle);
+}
+
+void joycon_bt_resume(void) {
+    suspended = false;
+    gap_connectable_control(1);
+    if (have_host) schedule_reconnect();
+    else joycon_bt_pair();
+}
+
+void joycon_bt_set_host(const uint8_t address[6], const uint8_t key[16]) {
+    memcpy(host_addr, address, sizeof(host_addr));
+    have_host = true;
+
+    link_key_t link_key;
+    memcpy(link_key, key, sizeof(link_key));
+    gap_store_link_key_for_bd_addr(host_addr, link_key,
+                                   UNAUTHENTICATED_COMBINATION_KEY_GENERATED_FROM_P192);
+}
+
+void joycon_bt_forget(void) {
+    if (have_host) gap_drop_link_key_for_bd_addr(host_addr);
+    have_host = false;
+    btstack_run_loop_remove_timer(&reconnect_timer);
+    if (acl_handle != HCI_CON_HANDLE_INVALID) gap_disconnect(acl_handle);
+    joycon_bt_pair(); // does nothing until an open connection has closed
+}
+
 // ---------- setup ---------- //
 
 // the connect button, stays discoverable until a host connects
 void joycon_bt_pair(void) {
-    if (hid_cid != 0) {
+    if (hid_cid != 0 || suspended) {
         return;
     }
     gap_discoverable_control(1);
@@ -244,7 +291,6 @@ void joycon_bt_init(Joycon *jc) {
     hci_event_callback_registration.callback = &packet_handler;
     hci_add_event_handler(&hci_event_callback_registration);
 
-    printf("ready\n");
     // remove this once a connect button is wired up
     joycon_bt_pair();
     hci_power_control(HCI_POWER_ON);
