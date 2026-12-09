@@ -34,6 +34,45 @@
 		(45 "User.4" user)
 	)
 	(setup
+		(stackup
+			(layer "F.SilkS"
+				(type "Top Silk Screen")
+			)
+			(layer "F.Paste"
+				(type "Top Solder Paste")
+			)
+			(layer "F.Mask"
+				(type "Top Solder Mask")
+				(thickness 0.01)
+			)
+			(layer "F.Cu"
+				(type "copper")
+				(thickness 0.035)
+			)
+			(layer "dielectric 1"
+				(type "core")
+				(thickness 1.51)
+				(material "FR4")
+				(epsilon_r 4.5)
+				(loss_tangent 0.02)
+			)
+			(layer "B.Cu"
+				(type "copper")
+				(thickness 0.035)
+			)
+			(layer "B.Mask"
+				(type "Bottom Solder Mask")
+				(thickness 0.01)
+			)
+			(layer "B.Paste"
+				(type "Bottom Solder Paste")
+			)
+			(layer "B.SilkS"
+				(type "Bottom Silk Screen")
+			)
+			(copper_finish "None")
+			(dielectric_constraints no)
+		)
 		(pad_to_mask_clearance 0)
 		(allow_soldermask_bridges_in_footprints no)
 		(tenting
@@ -5291,7 +5330,7 @@
 	(footprint "Module:RaspberryPi_Pico_SMD"
 		(layer "F.Cu")
 		(uuid "9934e075-dd27-4d3d-a006-c15470f903f4")
-		(at 151.325 98.91 90)
+		(at 151 107.5 90)
 		(descr "Raspberry Pi Pico (non-W) surface-mount footprint for reflow soldering with test points and debug pads, supports Raspberry Pi Pico 2 (non-W), https://datasheets.raspberrypi.com/pico/pico-datasheet.pdf")
 		(tags "module usb pcb swd")
 		(property "Reference" "A1"
@@ -7468,11 +7507,11 @@
 			)
 			(polygon
 				(pts
-					(xy 145.809455 98.857861) (xy 145.682833 98.823932) (xy 145.569306 98.758388) (xy 145.476612 98.665694)
-					(xy 145.411068 98.552167) (xy 145.377139 98.425545) (xy 145.375 98.36) (xy 145.375 97.91) (xy 147.275 97.91)
-					(xy 147.275 98.36) (xy 147.272861 98.425545) (xy 147.238932 98.552167) (xy 147.173388 98.665694)
-					(xy 147.080694 98.758388) (xy 146.967167 98.823932) (xy 146.840545 98.857861) (xy 146.775 98.86)
-					(xy 145.875 98.86)
+					(xy 145.484455 107.447861) (xy 145.357833 107.413932) (xy 145.244306 107.348388) (xy 145.151612 107.255694)
+					(xy 145.086068 107.142167) (xy 145.052139 107.015545) (xy 145.05 106.95) (xy 145.05 106.5) (xy 146.95 106.5)
+					(xy 146.95 106.95) (xy 146.947861 107.015545) (xy 146.913932 107.142167) (xy 146.848388 107.255694)
+					(xy 146.755694 107.348388) (xy 146.642167 107.413932) (xy 146.515545 107.447861) (xy 146.45 107.45)
+					(xy 145.55 107.45)
 				)
 			)
 		)
@@ -7503,11 +7542,11 @@
 			)
 			(polygon
 				(pts
-					(xy 147.275 97.91) (xy 147.275 97.46) (xy 147.272861 97.394455) (xy 147.238933 97.267833) (xy 147.173388 97.154306)
-					(xy 147.080694 97.061612) (xy 146.967167 96.996067) (xy 146.840545 96.962139) (xy 146.775 96.96)
-					(xy 145.875 96.96) (xy 145.809455 96.962139) (xy 145.682833 96.996067) (xy 145.569306 97.061612)
-					(xy 145.476612 97.154306) (xy 145.411067 97.267833) (xy 145.377139 97.394455) (xy 145.375 97.46)
-					(xy 145.375 97.91)
+					(xy 146.95 106.5) (xy 146.95 106.05) (xy 146.947861 105.984455) (xy 146.913933 105.857833) (xy 146.848388 105.744306)
+					(xy 146.755694 105.651612) (xy 146.642167 105.586067) (xy 146.515545 105.552139) (xy 146.45 105.55)
+					(xy 145.55 105.55) (xy 145.484455 105.552139) (xy 145.357833 105.586067) (xy 145.244306 105.651612)
+					(xy 145.151612 105.744306) (xy 145.086067 105.857833) (xy 145.052139 105.984455) (xy 145.05 106.05)
+					(xy 145.05 106.5)
 				)
 			)
 		)

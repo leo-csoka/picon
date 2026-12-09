@@ -1,5 +1,6 @@
 #include "joycon.h"
 #include "joycon_descriptor.h"
+#include "joycon_link.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -18,7 +19,6 @@
 #define ACCEL_PER_G 4096.0f
 #define PI_F 3.14159265f
 #define PAIRING_NAME_SIZE 20
-#define BATTERY_FULL 0.99f
 
 // pairing request types, the first parameter of the pairing subcommand
 #define PAIRING_EXCHANGE_ADDRESS 1
@@ -184,39 +184,7 @@ static void joycon_battery_update(Joycon *jc, float level) {
     jc->battery = clamp_float(level, 0.0f, 1.0f);
 }
 
-static void joycon_power_update(Joycon *jc, bool present, bool charging) {
-    critical_section_enter_blocking(&jc->lock);
-    jc->power_present = present;
-    jc->charging = present && charging;
-    critical_section_exit(&jc->lock);
-}
-
-static void joycon_set_orientation(Joycon *jc, joycon_orientation orientation) {
-    jc->orientation = orientation;
-}
-
 // ---------- getters ---------- //
-
-// the rail overrides whatever was chosen
-static joycon_orientation joycon_get_orientation(const Joycon *jc) {
-    return jc->link == JOYCON_LINK_WIRED ? JOYCON_HOLD_ATTACHED : jc->orientation;
-}
-
-static bool joycon_get_power_available(const Joycon *jc) {
-    return jc->power_present;
-}
-
-static bool joycon_get_chargeable(const Joycon *jc) {
-    return jc->power_present && jc->battery < BATTERY_FULL;
-}
-
-static bool joycon_get_charging(const Joycon *jc) {
-    return jc->charging;
-}
-
-static joycon_link_type joycon_get_link(const Joycon *jc) {
-    return jc->link;
-}
 
 static joycon_pair_state joycon_get_pair_state(const Joycon *jc) {
     return jc->pair_state;
@@ -230,30 +198,19 @@ static uint8_t joycon_get_player_leds(const Joycon *jc) {
     return jc->player_leds;
 }
 
-// ---------- held stick ---------- //
+// ---------- transports ---------- //
 
-// turns a direction as the player sees it into the controller's own stick axes
-static void joycon_stick_held(Joycon *jc, float right, float up) {
-    float x = right;
-    float y = up;
+static void joycon_start(Joycon *jc) {
+    joycon_link_init(jc);
+}
 
-    // held sideways the controller is rotated a quarter turn, opposite ways for each side
-    if (joycon_get_orientation(jc) == JOYCON_HOLD_SIDEWAYS) {
-        float turn = jc->side == JOYCON_LEFT ? 1.0f : -1.0f;
-        x = turn * up;
-        y = -turn * right;
-    }
-
-    int first = jc->side == JOYCON_LEFT ? 0 : 2;
-    critical_section_enter_blocking(&jc->lock);
-    jc->sticks[first] = clamp_float(x, -1.0f, 1.0f);
-    jc->sticks[first + 1] = clamp_float(y, -1.0f, 1.0f);
-    critical_section_exit(&jc->lock);
+static void joycon_run(Joycon *jc) {
+    joycon_link_run(jc);
 }
 
 // ---------- constructor ---------- //
 
-void joycon_init(Joycon *jc, joycon_side side, joycon_color color) {
+void joycon_init(Joycon *jc, joycon_side side, joycon_color color, uint8_t tx_pin, uint8_t rx_pin) {
     memset(jc, 0, sizeof(*jc));
     critical_section_init(&jc->lock);
 
@@ -264,6 +221,8 @@ void joycon_init(Joycon *jc, joycon_side side, joycon_color color) {
     }
 
     jc->side = side;
+    jc->tx_pin = tx_pin;
+    jc->rx_pin = rx_pin;
     snprintf(jc->name, sizeof(jc->name), "Joy-Con (%c)", side == JOYCON_LEFT ? 'L' : 'R');
     jc->battery = 1.0f;
 
@@ -273,26 +232,20 @@ void joycon_init(Joycon *jc, joycon_side side, joycon_color color) {
     jc->imu_update = joycon_imu_update;
     jc->stick_update = joycon_stick_update;
     jc->battery_update = joycon_battery_update;
-    jc->power_update = joycon_power_update;
-    jc->set_orientation = joycon_set_orientation;
-    jc->stick_held = joycon_stick_held;
+    jc->start = joycon_start;
+    jc->run = joycon_run;
     jc->get_pair_state = joycon_get_pair_state;
-    jc->get_link = joycon_get_link;
     jc->get_rumble_state = joycon_get_rumble_state;
     jc->get_player_leds = joycon_get_player_leds;
-    jc->get_orientation = joycon_get_orientation;
-    jc->get_power_available = joycon_get_power_available;
-    jc->get_chargeable = joycon_get_chargeable;
-    jc->get_charging = joycon_get_charging;
 
     if (color >= JC_COLOR_COUNT) color = JC_COLOR_GRAY;
     rgb_to_bytes(color_table[color][0], jc->body_color);
     rgb_to_bytes(color_table[color][1], jc->button_color);
 }
 
-Joycon *joycon_create(joycon_side side, joycon_color color) {
+Joycon *joycon_create(joycon_side side, joycon_color color, uint8_t tx_pin, uint8_t rx_pin) {
     Joycon *jc = malloc(sizeof(Joycon));
-    if (jc != NULL) joycon_init(jc, side, color);
+    if (jc != NULL) joycon_init(jc, side, color, tx_pin, rx_pin);
     return jc;
 }
 
@@ -490,8 +443,6 @@ static void build_input_report(Joycon *jc, uint8_t report_id, uint8_t report[JOY
     if (jc->link == JOYCON_LINK_WIRED) {
         report[REPORT_BATTERY] = (uint8_t)((report[REPORT_BATTERY] & 0xf0) | 0x10);
         report[REPORT_BUTTONS_SHARED] |= 0x80;
-    } else if (jc->charging) {
-        report[REPORT_BATTERY] |= 0x10;
     }
 
     pack_stick(report + REPORT_LEFT_STICK, jc->sticks[0], jc->sticks[1]);

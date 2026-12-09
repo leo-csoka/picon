@@ -134,7 +134,6 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             btstack_run_loop_remove_timer(&reconnect_timer);
             gap_discoverable_control(0);
             joycon_connected(active_joycon, JOYCON_LINK_BLUETOOTH);
-            printf("bluetooth connected\n");
             hid_device_request_can_send_now_event(hid_cid);
             break;
         }
@@ -144,7 +143,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                 break;
             }
             // never take a report while the rail owns the controller
-            if (suspended || active_joycon->get_link(active_joycon) != JOYCON_LINK_BLUETOOTH) {
+            if (suspended || active_joycon->link != JOYCON_LINK_BLUETOOTH) {
                 break;
             }
 
@@ -157,7 +156,6 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
         }
 
         case HID_SUBEVENT_CONNECTION_CLOSED:
-            if (hid_cid != 0) printf("bluetooth disconnected\n");
             btstack_run_loop_remove_timer(&input_report_timer);
             hid_cid = 0;
             joycon_disconnected(active_joycon, JOYCON_LINK_BLUETOOTH);

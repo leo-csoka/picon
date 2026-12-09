@@ -18,7 +18,7 @@
 
 # testing and finalization work
 
-[] - Get clean build of full controller Setup
+[X] - Get clean build of full controller Setup
 [] - Test with high-level script and all relevant button inputs to Pico
 
 # joycon class follow-ups

@@ -12,10 +12,10 @@
 
 #define RAIL_UART uart0
 #define SLOW_BAUD 1000000
-#define FAST_BAUD 3000000         // 3125000, as measured by others, stalls on our console
-#define LINK_TIMEOUT_US 2000000   // this long without a good packet means the rail is gone
-#define PACKET_TIMEOUT_US 5000    // a packet that stops halfway is thrown away
-#define UART_ERROR_BITS 0xf00     // framing, parity, break and overrun flags
+#define FAST_BAUD 3000000          // 3125000, as measured by others, stalls on our console
+#define LINK_TIMEOUT_US 2000000    // this long without a good packet means the rail is gone
+#define PACKET_TIMEOUT_US 5000     // a packet that stops halfway is thrown away
+#define UART_ERROR_BITS 0xf00      // framing, parity, break and overrun flags
 
 static Joycon *wired_joycon;
 static wired_parser parser;
@@ -25,29 +25,27 @@ static uint32_t last_good_us;
 static volatile bool core_ready;
 static volatile bool enabled;
 static volatile bool active;
-static volatile joycon_uart_stats counters;
+static volatile uint32_t baud = SLOW_BAUD;
 
 // ---------- link control ---------- //
 
-static void set_baud(uint32_t baud) {
+static void set_baud(uint32_t rate) {
     uart_tx_wait_blocking(RAIL_UART); // the last reply has to leave at the old rate
-    uart_set_baudrate(RAIL_UART, baud);
-    counters.baud = baud;
+    uart_set_baudrate(RAIL_UART, rate);
+    baud = rate;
 }
 
 static void start_link(void) {
     joycon_connected(wired_joycon, JOYCON_LINK_WIRED);
     active = true;
-    counters.handshakes++;
 }
 
 static void end_link(void) {
-    if (counters.baud != SLOW_BAUD) set_baud(SLOW_BAUD); // every connection starts slow
+    if (baud != SLOW_BAUD) set_baud(SLOW_BAUD); // every connection starts slow
     wired_parser_reset(&parser);
     if (!active) return;
     joycon_disconnected(wired_joycon, JOYCON_LINK_WIRED);
     active = false;
-    counters.drops++;
 }
 
 // ---------- packets ---------- //
@@ -69,10 +67,8 @@ static void handle_packet(const uint8_t *packet, size_t length) {
     if (reply_length) uart_write_blocking(RAIL_UART, reply, reply_length);
 
     switch (event) {
-        case WIRED_BAD_CRC: counters.bad_crc++; return; // does not count as a sign of life
-        case WIRED_UNKNOWN: counters.unknown++; break;
+        case WIRED_BAD_CRC: return; // does not count as a sign of life
         case WIRED_BAUD: set_baud(FAST_BAUD); break;
-        case WIRED_REPORT: counters.reports++; break;
         default: break;
     }
     last_good_us = time_us_32();
@@ -96,7 +92,6 @@ static void link_core(void) {
             last_byte_us = time_us_32();
 
             if (value & UART_ERROR_BITS) {
-                counters.line_errors++;
                 wired_parser_reset(&parser);
             } else if (wired_parser_feed(&parser, (uint8_t)value)) {
                 handle_packet(parser.data, parser.length);
@@ -108,7 +103,7 @@ static void link_core(void) {
         if (parser.length && now - last_byte_us > PACKET_TIMEOUT_US) wired_parser_reset(&parser);
 
         // the console went quiet: rail removed, asleep, or we lost sync
-        if ((active || counters.baud != SLOW_BAUD) && now - last_good_us > LINK_TIMEOUT_US) {
+        if ((active || baud != SLOW_BAUD) && now - last_good_us > LINK_TIMEOUT_US) {
             end_link();
         }
     }
@@ -118,16 +113,15 @@ static void link_core(void) {
 
 void joycon_uart_init(Joycon *jc) {
     wired_joycon = jc;
-    counters.baud = SLOW_BAUD;
 
     uart_init(RAIL_UART, SLOW_BAUD);
     uart_set_format(RAIL_UART, 8, 1, UART_PARITY_NONE);
     uart_set_fifo_enabled(RAIL_UART, true);
 
-    gpio_set_function(WIRED_RX_PIN, GPIO_FUNC_UART);
-    gpio_disable_pulls(WIRED_RX_PIN);
-    gpio_set_inover(WIRED_RX_PIN, GPIO_OVERRIDE_INVERT); // console to joy-con line is inverted
-    gpio_set_function(WIRED_TX_PIN, GPIO_FUNC_UART);
+    gpio_set_function(jc->rx_pin, GPIO_FUNC_UART);
+    gpio_disable_pulls(jc->rx_pin);
+    gpio_set_inover(jc->rx_pin, GPIO_OVERRIDE_INVERT); // console to joy-con line is inverted
+    gpio_set_function(jc->tx_pin, GPIO_FUNC_UART);
 
     multicore_launch_core1(link_core);
     while (!core_ready) tight_loop_contents();
@@ -139,14 +133,4 @@ void joycon_uart_enable(void) {
 
 bool joycon_uart_active(void) {
     return active;
-}
-
-void joycon_uart_get_stats(joycon_uart_stats *stats) {
-    stats->baud = counters.baud;
-    stats->handshakes = counters.handshakes;
-    stats->reports = counters.reports;
-    stats->drops = counters.drops;
-    stats->bad_crc = counters.bad_crc;
-    stats->unknown = counters.unknown;
-    stats->line_errors = counters.line_errors;
 }

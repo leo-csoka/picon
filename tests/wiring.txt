@@ -1,0 +1,5 @@
+GP0 -> 1k R -> P6
+P6 -> 1k R -> GND
+P11 -> 1k R -> GP1
+P11 -> 10k R -> GND
+P1 -> GND

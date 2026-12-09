@@ -64,13 +64,6 @@ typedef enum {
     JOYCON_LINK_WIRED
 } joycon_link_type;
 
-// how the controller is being held. the console never says, so it is chosen by us
-typedef enum {
-    JOYCON_HOLD_SIDEWAYS = 0, // on its own, rail side up
-    JOYCON_HOLD_VERTICAL,     // upright, paired with the other joy-con
-    JOYCON_HOLD_ATTACHED      // slid onto the console, always the case on the rail
-} joycon_orientation;
-
 // ---------- struct ---------- //
 
 typedef struct Joycon Joycon;
@@ -82,6 +75,8 @@ struct Joycon {
     // identity
     char name[24];
     joycon_side side;
+    uint8_t tx_pin;          // uart pins of the wired link, see joycon_create
+    uint8_t rx_pin;
     uint8_t body_color[3];   // r, g, b
     uint8_t button_color[3]; // r, g, b
 
@@ -90,16 +85,10 @@ struct Joycon {
     float sticks[4];         // lx, ly, rx, ry in -1.0 to 1.0
     float imu[2];            // pitch, roll in degrees
     float battery;           // 0.0 to 1.0
-    joycon_orientation orientation;
-
-    // power state, set by the hardware layer
-    bool power_present;      // external power is available
-    bool charging;           // a charger is actually filling the battery
 
     // state reported back from the switch
     joycon_pair_state pair_state;
-    joycon_link_type link;
-
+    joycon_link_type link;   // which transport currently owns the controller
     uint8_t player_leds;
     float rumble;
     bool imu_enabled;
@@ -125,23 +114,18 @@ struct Joycon {
     void (*imu_update)(Joycon *jc, const float positions[2]);
     void (*stick_update)(Joycon *jc, const float sticks[4]);
     void (*battery_update)(Joycon *jc, float level);
-    void (*power_update)(Joycon *jc, bool present, bool charging);
-    void (*set_orientation)(Joycon *jc, joycon_orientation orientation);
-    void (*stick_held)(Joycon *jc, float right, float up); // own stick, relative to how it is held
+    void (*start)(Joycon *jc);  // brings up bluetooth and the rail, then returns
+    void (*run)(Joycon *jc);    // runs the controller (does not return)
     joycon_pair_state (*get_pair_state)(const Joycon *jc);
-    joycon_link_type (*get_link)(const Joycon *jc);
     float (*get_rumble_state)(const Joycon *jc);
     uint8_t (*get_player_leds)(const Joycon *jc);
-    joycon_orientation (*get_orientation)(const Joycon *jc);
-    bool (*get_power_available)(const Joycon *jc);
-    bool (*get_chargeable)(const Joycon *jc); // powered and the battery has room
-    bool (*get_charging)(const Joycon *jc);
 };
 
 // ---------- constructor ---------- //
 
-void joycon_init(Joycon *jc, joycon_side side, joycon_color color);
-Joycon *joycon_create(joycon_side side, joycon_color color);
+// tx_pin and rx_pin are the uart pins of the wired link to the console (gp0 and gp1)
+void joycon_init(Joycon *jc, joycon_side side, joycon_color color, uint8_t tx_pin, uint8_t rx_pin);
+Joycon *joycon_create(joycon_side side, joycon_color color, uint8_t tx_pin, uint8_t rx_pin);
 
 // ---------- helpers ---------- //
 

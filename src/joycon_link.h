@@ -7,7 +7,7 @@
 // sets up both transports, btstack timers can be added after this
 void joycon_link_init(Joycon *jc);
 
-// runs the main loop on this core (does not return)
-void joycon_link_run(void);
+// runs the btstack loop (does not return)
+void joycon_link_run(Joycon *jc);
 
 #endif
